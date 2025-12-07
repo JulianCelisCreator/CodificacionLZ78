@@ -6,6 +6,19 @@ import pickle
 import struct
 from pathlib import Path
 
+# Importar bibliotecas para Excel y Word
+try:
+    import openpyxl
+    EXCEL_AVAILABLE = True
+except ImportError:
+    EXCEL_AVAILABLE = False
+
+try:
+    import docx
+    WORD_AVAILABLE = True
+except ImportError:
+    WORD_AVAILABLE = False
+
 
 class LZ78Compressor:
     """Implementación del algoritmo de compresión LZ78"""
@@ -94,14 +107,19 @@ class LZ78Application:
         self.current_file_path = None
         self.original_text = ""
         self.compressed_data = None
+        self.original_file_type = 'txt'  # Tipo de archivo original
 
         self.setup_ui()
 
-    def save_to_binary(self, filepath, dictionary, encoded_data, original_size):
+    def save_to_binary(self, filepath, dictionary, encoded_data, original_size, file_type='txt'):
         """Guarda los datos comprimidos en formato binario eficiente"""
         with open(filepath, 'wb') as f:
             # Escribir marca de formato
             f.write(b'LZ78')
+
+            # Escribir tipo de archivo original (1 byte)
+            type_map = {'txt': 0, 'docx': 1, 'xlsx': 2}
+            f.write(struct.pack('B', type_map.get(file_type, 0)))
 
             # Escribir tamaño original
             f.write(struct.pack('I', original_size))
@@ -121,6 +139,15 @@ class LZ78Application:
             magic = f.read(4)
             if magic != b'LZ78':
                 raise ValueError("Formato de archivo inválido")
+
+            # Leer tipo de archivo original (1 byte)
+            file_type_byte = f.read(1)
+            if len(file_type_byte) == 1:
+                type_code = struct.unpack('B', file_type_byte)[0]
+                type_map = {0: 'txt', 1: 'docx', 2: 'xlsx'}
+                file_type = type_map.get(type_code, 'txt')
+            else:
+                file_type = 'txt'
 
             # Leer tamaño original
             original_size = struct.unpack('I', f.read(4))[0]
@@ -163,7 +190,7 @@ class LZ78Application:
                 dictionary[new_entry] = dict_counter
                 dict_counter += 1
 
-            return dictionary, encoded_data, original_size
+            return dictionary, encoded_data, original_size, file_type
     
     def setup_ui(self):
         """Configura la interfaz de usuario"""
@@ -193,12 +220,12 @@ class LZ78Application:
         # Frame de botones superiores
         btn_frame = ttk.Frame(self.compression_frame)
         btn_frame.pack(fill=tk.X, padx=10, pady=10)
-        
-        ttk.Button(btn_frame, text="📁 Cargar Archivo de Texto", 
+
+        ttk.Button(btn_frame, text="📁 Cargar Archivo (TXT/DOCX/XLSX)",
                    command=self.load_text_file).pack(side=tk.LEFT, padx=5)
-        ttk.Button(btn_frame, text="🗜️ Comprimir", 
+        ttk.Button(btn_frame, text="🗜️ Comprimir",
                    command=self.compress_file).pack(side=tk.LEFT, padx=5)
-        ttk.Button(btn_frame, text="💾 Guardar Comprimido", 
+        ttk.Button(btn_frame, text="💾 Guardar Comprimido",
                    command=self.save_compressed_file).pack(side=tk.LEFT, padx=5)
         
         # Frame para el texto original
@@ -263,11 +290,21 @@ class LZ78Application:
         self.compression_ratio_label.grid(row=0, column=5, sticky=tk.W, padx=5)
     
     def load_text_file(self):
-        """Carga un archivo de texto para comprimir"""
+        """Carga un archivo de texto, Excel o Word para comprimir"""
         try:
+            filetypes = [
+                ("Archivos de texto", "*.txt"),
+                ("Todos los archivos", "*.*")
+            ]
+            
+            if EXCEL_AVAILABLE:
+                filetypes.insert(1, ("Archivos Excel", "*.xlsx"))
+            if WORD_AVAILABLE:
+                filetypes.insert(1, ("Archivos Word", "*.docx"))
+            
             file_path = filedialog.askopenfilename(
-                title="Seleccionar archivo de texto",
-                filetypes=[("Archivos de texto", "*.txt"), ("Todos los archivos", "*.*")]
+                title="Seleccionar archivo",
+                filetypes=filetypes
             )
             
             if not file_path:
@@ -278,38 +315,83 @@ class LZ78Application:
                 messagebox.showerror("Error", "El archivo no existe")
                 return
             
-            # Validar que el archivo es legible
+            # Extraer texto según el tipo de archivo
+            content = ""
+            file_ext = os.path.splitext(file_path)[1].lower()
+            
             try:
-                with open(file_path, 'r', encoding='utf-8') as file:
-                    content = file.read()
-            except UnicodeDecodeError:
-                try:
-                    with open(file_path, 'r', encoding='latin-1') as file:
-                        content = file.read()
-                except Exception as e:
-                    messagebox.showerror("Error en lectura", f"No se puede leer el archivo.\n{str(e)}")
+                if file_ext == '.txt':
+                    # Archivo de texto
+                    try:
+                        with open(file_path, 'r', encoding='utf-8') as file:
+                            content = file.read()
+                    except UnicodeDecodeError:
+                        with open(file_path, 'r', encoding='latin-1') as file:
+                            content = file.read()
+                
+                elif file_ext == '.docx':
+                    # Archivo Word
+                    if not WORD_AVAILABLE:
+                        messagebox.showerror("Error", "La biblioteca 'python-docx' no está instalada.\n"
+                                                     "Instale con: pip install python-docx")
+                        return
+                    doc = docx.Document(file_path)
+                    content = "\n".join([paragraph.text for paragraph in doc.paragraphs])
+                
+                elif file_ext == '.xlsx':
+                    # Archivo Excel
+                    if not EXCEL_AVAILABLE:
+                        messagebox.showerror("Error", "La biblioteca 'openpyxl' no está instalada.\n"
+                                                     "Instale con: pip install openpyxl")
+                        return
+                    workbook = openpyxl.load_workbook(file_path, data_only=True)
+                    sheets_content = []
+                    for sheet in workbook.worksheets:
+                        sheets_content.append(f"=== Hoja: {sheet.title} ===")
+                        for row in sheet.iter_rows(values_only=True):
+                            row_text = "\t".join([str(cell) if cell is not None else "" for cell in row])
+                            sheets_content.append(row_text)
+                    content = "\n".join(sheets_content)
+                
+                else:
+                    messagebox.showerror("Formato no soportado", 
+                                       f"El formato {file_ext} no es soportado.\n"
+                                       "Use archivos .txt, .docx o .xlsx")
                     return
+                    
             except Exception as e:
-                messagebox.showerror("Error en lectura/escritura", f"Error al leer el archivo:\n{str(e)}")
+                messagebox.showerror("Error en lectura", f"No se puede leer el archivo.\n{str(e)}")
                 return
             
             # Validar que el archivo no está vacío
             if not content or content.strip() == "":
-                messagebox.showerror("Archivo vacío", "El archivo está vacío. Por favor, seleccione un archivo con contenido.")
+                messagebox.showerror("Archivo vacío", 
+                                   "El archivo está vacío o no contiene texto.\n"
+                                   "Por favor, seleccione un archivo con contenido.")
                 return
             
             self.current_file_path = file_path
             self.original_text = content
             
+            # Guardar el tipo de archivo original
+            self.original_file_type = file_ext[1:]  # Remover el punto (.txt -> txt)
+            
             # Mostrar el texto en la interfaz
             self.original_text_widget.delete(1.0, tk.END)
-            self.original_text_widget.insert(1.0, content)
+            preview_text = content[:5000]  # Mostrar primeros 5000 caracteres
+            if len(content) > 5000:
+                preview_text += "\n\n... (contenido truncado para visualización)"
+            self.original_text_widget.insert(1.0, preview_text)
             
             # Actualizar estadísticas
             original_size = len(content.encode('utf-8'))
             self.original_size_label.config(text=f"{original_size} bytes")
             
-            messagebox.showinfo("Éxito", f"Archivo cargado correctamente:\n{os.path.basename(file_path)}")
+            file_type = {'.txt': 'Texto', '.docx': 'Word', '.xlsx': 'Excel'}.get(file_ext, 'Archivo')
+            messagebox.showinfo("Éxito", 
+                              f"Archivo {file_type} cargado correctamente:\n"
+                              f"{os.path.basename(file_path)}\n\n"
+                              f"Caracteres extraídos: {len(content)}")
             
         except Exception as e:
             messagebox.showerror("Error", f"Error inesperado al cargar el archivo:\n{str(e)}")
@@ -326,7 +408,8 @@ class LZ78Application:
             self.compressed_data = {
                 'dictionary': dictionary,
                 'encoded_data': encoded_data,
-                'original_size': len(self.original_text.encode('utf-8'))
+                'original_size': len(self.original_text.encode('utf-8')),
+                'file_type': self.original_file_type
             }
             
             # Mostrar diccionario
@@ -371,74 +454,6 @@ class LZ78Application:
         size += 4  # Tamaño para almacenar longitud de datos
         return size
 
-    def save_to_binary(self, filepath, dictionary, encoded_data, original_size):
-        """Guarda los datos comprimidos en formato binario eficiente"""
-        with open(filepath, 'wb') as f:
-            # Escribir marca de formato
-            f.write(b'LZ78')
-
-            # Escribir tamaño original
-            f.write(struct.pack('I', original_size))
-
-            # Escribir número de entradas codificadas
-            f.write(struct.pack('I', len(encoded_data)))
-
-            # Escribir datos codificados
-            for index, char in encoded_data:
-                f.write(struct.pack('H', index))  # 2 bytes para índice
-                f.write(char.encode('utf-8'))  # 1-4 bytes por carácter UTF-8
-
-    def load_from_binary(self, filepath):
-        """Carga datos comprimidos desde formato binario"""
-        with open(filepath, 'rb') as f:
-            # Leer y verificar marca
-            magic = f.read(4)
-            if magic != b'LZ78':
-                raise ValueError("Formato de archivo inválido")
-
-            # Leer tamaño original
-            original_size = struct.unpack('I', f.read(4))[0]
-
-            # Leer número de entradas
-            num_entries = struct.unpack('I', f.read(4))[0]
-
-            # Leer datos codificados
-            encoded_data = []
-            for _ in range(num_entries):
-                index = struct.unpack('H', f.read(2))[0]
-                # Leer carácter (hasta 4 bytes para UTF-8)
-                char_bytes = f.read(1)
-                # Manejar caracteres multibyte
-                while True:
-                    try:
-                        char = char_bytes.decode('utf-8')
-                        break
-                    except UnicodeDecodeError:
-                        char_bytes += f.read(1)
-                        if len(char_bytes) > 4:
-                            raise ValueError("Error al decodificar carácter")
-                encoded_data.append((index, char))
-
-            # Reconstruir diccionario
-            dictionary = {"": 0}
-            dict_counter = 1
-            for index, char in encoded_data:
-                # Reconstruir la entrada del diccionario
-                if index == 0:
-                    new_entry = char
-                else:
-                    # Encontrar la entrada correspondiente al índice
-                    prefix = ""
-                    for key, val in dictionary.items():
-                        if val == index:
-                            prefix = key
-                            break
-                    new_entry = prefix + char
-                dictionary[new_entry] = dict_counter
-                dict_counter += 1
-
-            return dictionary, encoded_data, original_size
-    
     def save_compressed_file(self):
         """Guarda el archivo comprimido en formato .lz78"""
         try:
@@ -462,7 +477,8 @@ class LZ78Application:
                     file_path,
                     self.compressed_data['dictionary'],
                     self.compressed_data['encoded_data'],
-                    self.compressed_data['original_size']
+                    self.compressed_data['original_size'],
+                    self.compressed_data.get('file_type', 'txt')
                 )
 
                 # Obtener tamaño real del archivo guardado
@@ -512,13 +528,17 @@ class LZ78Application:
             # Leer archivo comprimido en formato binario
             try:
                 result = self.load_from_binary(file_path)
-                dictionary, encoded_data, original_size = result
+                dictionary, encoded_data, original_size, file_type = result
 
                 self.compressed_data = {
                     'dictionary': dictionary,
                     'encoded_data': encoded_data,
-                    'original_size': original_size
+                    'original_size': original_size,
+                    'file_type': file_type
                 }
+                
+                # Guardar el tipo de archivo para la descompresión
+                self.original_file_type = file_type
             except ValueError as e:
                 messagebox.showerror("Archivo incompatible", str(e))
                 return
@@ -554,8 +574,12 @@ class LZ78Application:
             self.compression_ratio_label.config(text=f"{compression_ratio:.2f}%")
 
             fname = os.path.basename(file_path)
+            type_names = {'txt': 'Texto', 'docx': 'Word', 'xlsx': 'Excel'}
+            type_name = type_names.get(file_type, 'Desconocido')
+            
             messagebox.showinfo("Éxito",
                 f"Archivo comprimido cargado correctamente:\n{fname}\n\n"
+                f"Tipo de archivo original: {type_name} (.{file_type})\n"
                 f"Tamaño original: {original_size} bytes\n"
                 f"Tamaño comprimido: {actual_size} bytes\n"
                 f"Ratio: {compression_ratio:.2f}%")
@@ -591,33 +615,128 @@ class LZ78Application:
             messagebox.showerror("Error", f"Error al descomprimir el archivo:\n{str(e)}")
     
     def save_decompressed_file(self):
-        """Guarda el archivo descomprimido"""
+        """Guarda el archivo descomprimido en su formato original"""
         try:
             text = self.decompressed_text_widget.get(1.0, tk.END).strip()
-            
+
             if not text:
                 messagebox.showwarning("Advertencia", "No hay texto descomprimido para guardar")
                 return
+
+            # Determinar el tipo de archivo y extensión
+            file_type = self.original_file_type
+            type_names = {
+                'txt': 'Texto',
+                'docx': 'Word',
+                'xlsx': 'Excel'
+            }
             
+            extensions = {
+                'txt': '.txt',
+                'docx': '.docx',
+                'xlsx': '.xlsx'
+            }
+
+            # Configurar el diálogo según el tipo de archivo
+            default_ext = extensions.get(file_type, '.txt')
+            type_name = type_names.get(file_type, 'Texto')
+
+            if file_type == 'txt':
+                filetypes = [("Archivos de texto", "*.txt"), ("Todos los archivos", "*.*")]
+            elif file_type == 'docx':
+                filetypes = [("Archivos Word", "*.docx"), ("Todos los archivos", "*.*")]
+            elif file_type == 'xlsx':
+                filetypes = [("Archivos Excel", "*.xlsx"), ("Todos los archivos", "*.*")]
+            else:
+                filetypes = [("Todos los archivos", "*.*")]
+
             # Diálogo para guardar
             file_path = filedialog.asksaveasfilename(
-                title="Guardar archivo descomprimido",
-                defaultextension=".txt",
-                filetypes=[("Archivos de texto", "*.txt"), ("Todos los archivos", "*.*")]
+                title=f"Guardar archivo {type_name} descomprimido",
+                defaultextension=default_ext,
+                filetypes=filetypes
             )
-            
+
             if not file_path:
                 return
-            
-            # Guardar archivo
+
+            # Guardar según el formato
             try:
-                with open(file_path, 'w', encoding='utf-8') as file:
-                    file.write(text)
-                
-                messagebox.showinfo("Éxito", f"Archivo descomprimido guardado correctamente:\n{os.path.basename(file_path)}")
+                if file_type == 'txt':
+                    # Guardar como texto plano
+                    with open(file_path, 'w', encoding='utf-8') as file:
+                        file.write(text)
+
+                elif file_type == 'docx':
+                    # Guardar como documento Word
+                    if not WORD_AVAILABLE:
+                        messagebox.showerror("Error", 
+                            "No se puede guardar en formato Word.\n"
+                            "La biblioteca 'python-docx' no está instalada.")
+                        return
+
+                    doc = docx.Document()
+                    # Dividir por líneas y agregar párrafos
+                    lines = text.split('\n')
+                    for line in lines:
+                        doc.add_paragraph(line)
+                    doc.save(file_path)
+
+                elif file_type == 'xlsx':
+                    # Guardar como Excel
+                    if not EXCEL_AVAILABLE:
+                        messagebox.showerror("Error",
+                            "No se puede guardar en formato Excel.\n"
+                            "La biblioteca 'openpyxl' no está instalada.")
+                        return
+
+                    workbook = openpyxl.Workbook()
+                    workbook.remove(workbook.active)  # Remover hoja por defecto
+
+                    # Procesar el texto para reconstruir las hojas
+                    lines = text.split('\n')
+                    current_sheet = None
+                    row_num = 1
+
+                    for line in lines:
+                        if line.startswith('=== Hoja: ') and line.endswith(' ==='):
+                            # Nueva hoja
+                            sheet_name = line.replace('=== Hoja: ', '').replace(' ===', '')
+                            current_sheet = workbook.create_sheet(title=sheet_name)
+                            row_num = 1
+                        elif current_sheet is not None and line.strip():
+                            # Dividir por tabuladores y agregar fila
+                            cells = line.split('\t')
+                            for col_num, cell_value in enumerate(cells, start=1):
+                                if cell_value.strip():
+                                    current_sheet.cell(row=row_num, column=col_num, value=cell_value)
+                            row_num += 1
+
+                    # Si no se creó ninguna hoja, crear una por defecto
+                    if len(workbook.worksheets) == 0:
+                        sheet = workbook.create_sheet(title="Hoja1")
+                        lines = text.split('\n')
+                        for row_num, line in enumerate(lines, start=1):
+                            cells = line.split('\t')
+                            for col_num, cell_value in enumerate(cells, start=1):
+                                if cell_value.strip():
+                                    sheet.cell(row=row_num, column=col_num, value=cell_value)
+
+                    workbook.save(file_path)
+
+                else:
+                    # Formato desconocido, guardar como texto
+                    with open(file_path, 'w', encoding='utf-8') as file:
+                        file.write(text)
+
+                fname = os.path.basename(file_path)
+                messagebox.showinfo("Éxito",
+                    f"Archivo {type_name} descomprimido guardado correctamente:\n{fname}")
+
             except Exception as e:
-                messagebox.showerror("Error en lectura/escritura", f"No se pudo guardar el archivo:\n{str(e)}")
-                
+                msg = f"No se pudo guardar el archivo:\n{str(e)}"
+                messagebox.showerror("Error en lectura/escritura", msg)
+
         except Exception as e:
             messagebox.showerror("Error", f"Error al guardar el archivo descomprimido:\n{str(e)}")
 
