@@ -108,6 +108,7 @@ class LZ78Application:
         self.original_text = ""
         self.compressed_data = None
         self.original_file_type = 'txt'  # Tipo de archivo original
+        self.original_file_size = 0  # Tamaño del archivo original en disco
 
         self.setup_ui()
 
@@ -332,11 +333,16 @@ class LZ78Application:
                 elif file_ext == '.docx':
                     # Archivo Word
                     if not WORD_AVAILABLE:
-                        messagebox.showerror("Error", "La biblioteca 'python-docx' no está instalada.\n"
-                                                     "Instale con: pip install python-docx")
+                        msg = "La biblioteca 'python-docx' no está instalada.\n"
+                        msg += "Instale con: pip install python-docx"
+                        messagebox.showerror("Error", msg)
                         return
                     doc = docx.Document(file_path)
-                    content = "\n".join([paragraph.text for paragraph in doc.paragraphs])
+                    paragraphs = []
+                    for paragraph in doc.paragraphs:
+                        paragraphs.append(paragraph.text)
+                    
+                    content = "\n".join(paragraphs)
                 
                 elif file_ext == '.xlsx':
                     # Archivo Excel
@@ -376,6 +382,9 @@ class LZ78Application:
             # Guardar el tipo de archivo original
             self.original_file_type = file_ext[1:]  # Remover el punto (.txt -> txt)
             
+            # Guardar el tamaño real del archivo original en disco
+            self.original_file_size = os.path.getsize(file_path)
+            
             # Mostrar el texto en la interfaz
             self.original_text_widget.delete(1.0, tk.END)
             preview_text = content[:5000]  # Mostrar primeros 5000 caracteres
@@ -383,14 +392,14 @@ class LZ78Application:
                 preview_text += "\n\n... (contenido truncado para visualización)"
             self.original_text_widget.insert(1.0, preview_text)
             
-            # Actualizar estadísticas
-            original_size = len(content.encode('utf-8'))
-            self.original_size_label.config(text=f"{original_size} bytes")
+            # Actualizar estadísticas con el tamaño del archivo real
+            self.original_size_label.config(text=f"{self.original_file_size} bytes")
             
             file_type = {'.txt': 'Texto', '.docx': 'Word', '.xlsx': 'Excel'}.get(file_ext, 'Archivo')
             messagebox.showinfo("Éxito", 
                               f"Archivo {file_type} cargado correctamente:\n"
                               f"{os.path.basename(file_path)}\n\n"
+                              f"Tamaño del archivo: {self.original_file_size} bytes\n"
                               f"Caracteres extraídos: {len(content)}")
             
         except Exception as e:
@@ -408,18 +417,19 @@ class LZ78Application:
             self.compressed_data = {
                 'dictionary': dictionary,
                 'encoded_data': encoded_data,
-                'original_size': len(self.original_text.encode('utf-8')),
+                'original_size': self.original_file_size,  # Usar tamaño del archivo
                 'file_type': self.original_file_type
             }
             
             # Mostrar diccionario
             dict_display = self.compressor.get_dictionary_display()
             self.dictionary_widget.delete(1.0, tk.END)
-            self.dictionary_widget.insert(1.0, f"Total de entradas: {len(dictionary) - 1}\n\n{dict_display}")
+            total_entries = len(dictionary) - 1
+            self.dictionary_widget.insert(1.0, f"Total de entradas: {total_entries}\n\n{dict_display}")
             
-            # Calcular estadísticas
+            # Calcular estadísticas comparando con archivo original
             compressed_size = self.calculate_compressed_size(encoded_data)
-            original_size = len(self.original_text.encode('utf-8'))
+            original_size = self.original_file_size
             ratio = (original_size - compressed_size) / original_size * 100
             compression_ratio = ratio if original_size > 0 else 0
 
@@ -637,18 +647,36 @@ class LZ78Application:
                 'xlsx': '.xlsx'
             }
 
-            # Configurar el diálogo según el tipo de archivo
-            default_ext = extensions.get(file_type, '.txt')
-            type_name = type_names.get(file_type, 'Texto')
+            # Para Word y Excel, preguntar si desea guardar como texto
+            save_as_text = False
+            if file_type in ['docx', 'xlsx']:
+                result = messagebox.askyesnocancel(
+                    "Formato de guardado",
+                    f"El archivo original era {type_names[file_type]}.\n\n"
+                    "¿Desea guardar como archivo de texto (.txt)?\n\n"
+                    "• SÍ: Guardar como .txt (tamaño más pequeño, sin formato)\n"
+                    "• NO: Guardar como .{} (puede ser más grande)\n"
+                    "• Cancelar: No guardar".format(file_type)
+                )
+                
+                if result is None:  # Cancelar
+                    return
+                save_as_text = result
 
-            if file_type == 'txt':
+            # Configurar el diálogo según la elección
+            if save_as_text or file_type == 'txt':
+                default_ext = '.txt'
+                type_name = 'Texto'
                 filetypes = [("Archivos de texto", "*.txt"), ("Todos los archivos", "*.*")]
-            elif file_type == 'docx':
-                filetypes = [("Archivos Word", "*.docx"), ("Todos los archivos", "*.*")]
-            elif file_type == 'xlsx':
-                filetypes = [("Archivos Excel", "*.xlsx"), ("Todos los archivos", "*.*")]
             else:
-                filetypes = [("Todos los archivos", "*.*")]
+                default_ext = extensions.get(file_type, '.txt')
+                type_name = type_names.get(file_type, 'Texto')
+                if file_type == 'docx':
+                    filetypes = [("Archivos Word", "*.docx"), ("Todos los archivos", "*.*")]
+                elif file_type == 'xlsx':
+                    filetypes = [("Archivos Excel", "*.xlsx"), ("Todos los archivos", "*.*")]
+                else:
+                    filetypes = [("Todos los archivos", "*.*")]
 
             # Diálogo para guardar
             file_path = filedialog.asksaveasfilename(
@@ -662,24 +690,22 @@ class LZ78Application:
 
             # Guardar según el formato
             try:
-                if file_type == 'txt':
+                if save_as_text or file_type == 'txt':
                     # Guardar como texto plano
                     with open(file_path, 'w', encoding='utf-8') as file:
                         file.write(text)
 
                 elif file_type == 'docx':
-                    # Guardar como documento Word
+                    # Guardar como documento Word - minimalista
                     if not WORD_AVAILABLE:
-                        messagebox.showerror("Error", 
-                            "No se puede guardar en formato Word.\n"
-                            "La biblioteca 'python-docx' no está instalada.")
+                        msg = "No se puede guardar en formato Word.\n"
+                        msg += "La biblioteca 'python-docx' no está instalada."
+                        messagebox.showerror("Error", msg)
                         return
 
                     doc = docx.Document()
-                    # Dividir por líneas y agregar párrafos
-                    lines = text.split('\n')
-                    for line in lines:
-                        doc.add_paragraph(line)
+                    paragraph = doc.add_paragraph(text)
+                    paragraph.style = 'Normal'
                     doc.save(file_path)
 
                 elif file_type == 'xlsx':
